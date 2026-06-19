@@ -31,18 +31,18 @@ from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 
 # ==================== НАСТРОЙКИ ====================
-BOT_TOKEN = "8987010493:AAFBgnSb-41JsNlCqNvgZvPwOz0syFdwRMs"
-OWNER_ID = 8592184380
-DB_NAME = "video_games_bot.db"
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+OWNER_ID = int(os.getenv("OWNER_ID", "0"))
+DB_NAME = os.getenv("DB_NAME", "video_games_bot.db")
 
-REQUIRED_CHANNEL_LINK = "https://t.me/doeload"
-REQUIRED_CHANNEL = "@doeload"
+REQUIRED_CHANNEL_LINK = os.getenv("REQUIRED_CHANNEL_LINK", "https://t.me/doeload")
+REQUIRED_CHANNEL = os.getenv("REQUIRED_CHANNEL", "@doeload")
 
-REFERRAL_BONUS = 10
-REFERRAL_MIN_AGE_HOURS = 12
+REFERRAL_BONUS = int(os.getenv("REFERRAL_BONUS", "10"))
+REFERRAL_MIN_AGE_HOURS = int(os.getenv("REFERRAL_MIN_AGE_HOURS", "12"))
 
 if not BOT_TOKEN:
-    raise ValueError("BOT_TOKEN не задан!")
+    raise ValueError("BOT_TOKEN не задан! Установите переменную окружения BOT_TOKEN.")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
 logger = logging.getLogger(__name__)
@@ -111,6 +111,14 @@ async def init_db():
             max_uses INTEGER,
             current_uses INTEGER DEFAULT 0,
             created_by INTEGER
+        )""")
+
+        await db.execute("""CREATE TABLE IF NOT EXISTS promo_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            promo_id INTEGER NOT NULL,
+            used_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, promo_id)
         )""")
 
         await db.execute("""CREATE TABLE IF NOT EXISTS packs (
@@ -544,8 +552,16 @@ async def redeem_promo(message: Message, state: FSMContext):
             await message.answer("❌ Промокод недействителен!")
             await state.clear()
             return
+        already_used = await (await db.execute(
+            "SELECT 1 FROM promo_usage WHERE user_id = ? AND promo_id = ?", (user_id, promo[0])
+        )).fetchone()
+        if already_used:
+            await message.answer("❌ Ты уже использовал этот промокод!")
+            await state.clear()
+            return
         await db.execute("UPDATE promo_codes SET current_uses = current_uses + 1 WHERE id = ?", (promo[0],))
         await db.execute("UPDATE users SET diamonds = diamonds + ? WHERE user_id = ?", (promo[1], user_id))
+        await db.execute("INSERT INTO promo_usage (user_id, promo_id) VALUES (?, ?)", (user_id, promo[0]))
         await db.commit()
         await log_action(user_id, "redeem_promo", details=f"Код: {code} +{promo[1]}💎", category="promo")
     await message.answer(f"✅ +{promo[1]} 💎 активировано!")
@@ -838,6 +854,9 @@ async def give_compensation(message: Message, state: FSMContext):
         return
     try:
         amount = int(message.text)
+        if amount <= 0:
+            await message.answer("❌ Сумма должна быть положительной!")
+            return
         data = await state.get_data()
         ticket_id = data["ticket_id"]
         target = data["user_id"]
@@ -916,6 +935,9 @@ async def give_diamonds_amount(message: Message, state: FSMContext):
         return
     try:
         amount = int(message.text)
+        if amount <= 0:
+            await message.answer("❌ Сумма должна быть положительной!")
+            return
         data = await state.get_data()
         target = data["user_id"]
         async with aiosqlite.connect(DB_NAME) as db:
@@ -948,6 +970,9 @@ async def admin_mass_give(message: Message, state: FSMContext):
         return
     try:
         amount = int(message.text)
+        if amount <= 0:
+            await message.answer("❌ Сумма должна быть положительной!")
+            return
         async with aiosqlite.connect(DB_NAME) as db:
             await db.execute("UPDATE users SET diamonds = diamonds + ? WHERE is_banned=0", (amount,))
             await db.commit()
@@ -1518,6 +1543,11 @@ async def edit_pack_value(message: Message, state: FSMContext):
             await message.answer("❌ Цена должна быть числом!")
             return
     async with aiosqlite.connect(DB_NAME) as db:
+        allowed_fields = {"name", "description", "price"}
+        if field not in allowed_fields:
+            await message.answer("❌ Недопустимое поле!")
+            await state.clear()
+            return
         await db.execute(f"UPDATE packs SET {field} = ? WHERE id = ?", (value, pack_id))
         await db.commit()
     await message.answer(f"✅ Поле обновлено!")

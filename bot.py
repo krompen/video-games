@@ -93,8 +93,8 @@ async def init_db():
         )""")
         try:
             await db.execute("ALTER TABLE support_tickets ADD COLUMN ticket_code TEXT UNIQUE")
-        except:
-            pass
+        except aiosqlite.OperationalError:
+            pass  # Column already exists
 
         await db.execute("""CREATE TABLE IF NOT EXISTS support_messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -151,8 +151,8 @@ async def init_db():
         )""")
         try:
             await db.execute("ALTER TABLE admin_logs ADD COLUMN category TEXT DEFAULT 'general'")
-        except:
-            pass
+        except aiosqlite.OperationalError:
+            pass  # Column already exists
 
         await db.commit()
         logger.info("База данных инициализирована (с категориями логов)")
@@ -255,8 +255,8 @@ async def give_referral_bonus(user_id: int):
             try:
                 await bot.send_message(referrer_id, f"🎉 <b>Новый реферал!</b>\n\n+{REFERRAL_BONUS} 💎")
                 await bot.send_message(user_id, f"🎉 <b>Реферальный бонус начислен!</b>\n\n+{REFERRAL_BONUS} 💎")
-            except:
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to send referral notification to {referrer_id} or {user_id}: {e}")
         except Exception as e:
             await db.rollback()
             logger.error(f"Referral error: {e}")
@@ -265,7 +265,8 @@ async def is_subscribed(user_id: int) -> bool:
     try:
         member = await bot.get_chat_member(REQUIRED_CHANNEL, user_id)
         return member.status in ["member", "administrator", "creator"]
-    except:
+    except Exception as e:
+        logger.warning(f"Subscription check failed for user {user_id}: {e}")
         return False
 
 def cancel_keyboard():
@@ -400,8 +401,8 @@ async def start(message: Message):
     if len(args) > 1 and args[1].startswith("ref_"):
         try:
             referrer_id = int(args[1][4:])
-        except:
-            pass
+        except ValueError:
+            logger.warning(f"Invalid referral ID in start args: {args[1]}")
     await get_or_create_user(user_id, message.from_user.username, referrer_id)
     await update_last_active(user_id)
     if await check_banned(user_id):
@@ -664,8 +665,8 @@ async def bulk_save_content(message: Message, state: FSMContext):
             text=f"📤 Сохранено: <b>{new_count}</b> файлов",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Завершить", callback_data="bulk_upload_finish")]])
         )
-    except:
-        pass
+    except Exception as e:
+        logger.debug(f"Could not update bulk upload counter message: {e}")
 
 @dp.callback_query(F.data == "bulk_upload_finish")
 async def bulk_upload_finish(callback: CallbackQuery, state: FSMContext):
@@ -816,8 +817,8 @@ async def compensate_no(callback: CallbackQuery):
         await db.commit()
     try:
         await bot.send_message(user_id, f"🔒 Тикет #{ticket_id} закрыт.")
-    except:
-        pass
+    except Exception as e:
+        logger.warning(f"Failed to notify user {user_id} about ticket closure: {e}")
     await callback.answer("✅ Тикет закрыт")
     await show_tickets_page(callback.message, 0, is_support=callback.from_user.id != OWNER_ID)
 
@@ -848,11 +849,14 @@ async def give_compensation(message: Message, state: FSMContext):
         await message.answer(f"✅ +{amount} 💎 компенсация выдана пользователю {target} по тикету #{ticket_id}")
         try:
             await bot.send_message(target, f"🎁 <b>Официальная компенсация по тикету #{ticket_id}</b>\n\n+{amount} 💎\n\nСпасибо за обращение! 🛠 Агент поддержки")
-        except:
-            pass
+        except Exception as e:
+            logger.warning(f"Failed to notify user {target} about compensation: {e}")
         await log_action(message.from_user.id, "ticket_compensation", target_id=target, details=f"Тикет #{ticket_id} +{amount}💎", category="ticket")
-    except:
-        await message.answer("❌ Ошибка")
+    except ValueError:
+        await message.answer("❌ Введи число!")
+    except Exception as e:
+        logger.error(f"Compensation error: {e}")
+        await message.answer("❌ Ошибка при выдаче компенсации")
     await state.clear()
     if message.from_user.id == OWNER_ID:
         await message.answer("🔧 Панель владельца:", reply_markup=owner_menu())
@@ -881,8 +885,8 @@ async def reply_ticket_send(message: Message, state: FSMContext):
         await db.commit()
     try:
         await bot.send_message(user_id, f"📩 <b>Ответ от {role}:</b>\n\n{message.text}")
-    except:
-        pass
+    except Exception as e:
+        logger.warning(f"Failed to deliver ticket reply to user {user_id}: {e}")
     await message.answer("✅ Ответ отправлен!")
     await log_action(message.from_user.id, "ticket_reply", target_id=user_id, details=f"Тикет #{ticket_id}", category="ticket")
     await state.clear()
@@ -907,8 +911,8 @@ async def give_diamonds_user(message: Message, state: FSMContext):
         await state.update_data(user_id=int(message.text))
         await state.set_state(AdminGiveDiamonds.waiting_amount)
         await message.answer("Сколько алмазиков?", reply_markup=cancel_keyboard())
-    except:
-        await message.answer("❌ Неверный ID")
+    except ValueError:
+        await message.answer("❌ Неверный ID — введи числовое значение")
 
 @dp.message(AdminGiveDiamonds.waiting_amount)
 async def give_diamonds_amount(message: Message, state: FSMContext):
@@ -924,11 +928,14 @@ async def give_diamonds_amount(message: Message, state: FSMContext):
         await message.answer(f"✅ +{amount} 💎 пользователю {target}")
         try:
             await bot.send_message(target, f"🎉 +{amount} 💎!")
-        except:
-            pass
+        except Exception as e:
+            logger.warning(f"Failed to notify user {target} about diamond gift: {e}")
         await log_action(message.from_user.id, "give_diamonds", target_id=target, details=f"+{amount}", category="diamonds")
-    except:
-        await message.answer("❌ Ошибка")
+    except ValueError:
+        await message.answer("❌ Введи число!")
+    except Exception as e:
+        logger.error(f"Give diamonds error: {e}")
+        await message.answer("❌ Ошибка при выдаче алмазиков")
     await state.clear()
     if message.from_user.id == OWNER_ID:
         await message.answer("🔧 Панель владельца:", reply_markup=owner_menu())
@@ -953,8 +960,11 @@ async def admin_mass_give(message: Message, state: FSMContext):
             await db.commit()
         await message.answer(f"✅ +{amount} 💎 выдано всем!")
         await log_action(message.from_user.id, "mass_give", details=f"+{amount}", category="diamonds")
-    except:
-        await message.answer("❌ Ошибка")
+    except ValueError:
+        await message.answer("❌ Введи число!")
+    except Exception as e:
+        logger.error(f"Mass give diamonds error: {e}")
+        await message.answer("❌ Ошибка при массовой выдаче")
     await state.clear()
     await message.answer("🔧 Панель владельца:", reply_markup=owner_menu())
 
@@ -984,11 +994,14 @@ async def do_ban(message: Message, state: FSMContext):
                         await bot.ban_chat_member(REQUIRED_CHANNEL, uid)
                     else:
                         await bot.unban_chat_member(REQUIRED_CHANNEL, uid)
-                except:
-                    pass
+                except Exception as e:
+                    logger.warning(f"Failed to ban/unban user {uid} in channel: {e}")
                 await log_action(message.from_user.id, "ban_user", target_id=uid, details=f"Статус: {'забанен' if new==1 else 'разбанен'}", category="user")
-    except:
-        await message.answer("❌ Ошибка")
+    except ValueError:
+        await message.answer("❌ Неверный ID — введи числовое значение")
+    except Exception as e:
+        logger.error(f"Ban/unban error: {e}")
+        await message.answer("❌ Ошибка при бане/разбане")
     await state.clear()
     if message.from_user.id == OWNER_ID:
         await message.answer("🔧 Панель владельца:", reply_markup=owner_menu())
@@ -1015,8 +1028,8 @@ async def do_broadcast(message: Message, state: FSMContext):
             await bot.send_message(uid, f"📢 <b>Сообщение от агента поддержки:</b>\n\n{message.text}")
             count += 1
             await asyncio.sleep(0.03)
-        except:
-            pass
+        except Exception as e:
+            logger.debug(f"Broadcast to {uid} failed: {e}")
     await message.answer(f"✅ Разослано {count} пользователям")
     await log_action(message.from_user.id, "broadcast", details=f"Разослано {count}", category="broadcast")
     await state.clear()
@@ -1375,8 +1388,8 @@ async def view_pack_content(callback: CallbackQuery):
                 else:
                     await bot.send_video(user_id, item.media, caption=item.caption)
                 await asyncio.sleep(0.3)
-            except:
-                pass
+            except Exception as e:
+                logger.warning(f"Failed to send pack content item to {user_id}: {e}")
     kb = []
     if offset + CONTENT_PER_PAGE < total_content:
         kb.append([InlineKeyboardButton(text="➡️ Следующие", callback_data=f"view_pack_content_{pack_id}_{offset + CONTENT_PER_PAGE}")])
@@ -1471,8 +1484,11 @@ async def create_pack_price(message: Message, state: FSMContext):
             await db.commit()
         await message.answer(f"✅ Пак «{data['name']}» создан за {price} 💎!")
         await log_action(message.from_user.id, "create_pack", details=f"Пак: {data['name']}", category="pack")
-    except:
-        await message.answer("❌ Ошибка создания")
+    except ValueError:
+        await message.answer("❌ Цена должна быть числом!")
+    except Exception as e:
+        logger.error(f"Pack creation error: {e}")
+        await message.answer(f"❌ Ошибка создания пака: {e}")
     await state.clear()
     await message.answer("🔧 Панель владельца:", reply_markup=owner_menu())
 
@@ -1514,7 +1530,7 @@ async def edit_pack_value(message: Message, state: FSMContext):
     if field == "price":
         try:
             value = int(value)
-        except:
+        except ValueError:
             await message.answer("❌ Цена должна быть числом!")
             return
     async with aiosqlite.connect(DB_NAME) as db:
